@@ -109,13 +109,17 @@ export const ParashaModule: React.FC<ParashaModuleProps> = ({
   });
 
   const [completedSuccessMsg, setCompletedSuccessMsg] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
-  // Cargar datos al montar
+  // Cargar datos al montar o al reintentar
   useEffect(() => {
     if (typeof window !== 'undefined') {
       localStorage.removeItem('parasha_sacred_name_mode');
     }
     let isMounted = true;
+    setLoading(true);
+    setLoadError(null);
     getWeeklyParasha()
       .then((data) => {
         if (isMounted) {
@@ -127,20 +131,29 @@ export const ParashaModule: React.FC<ParashaModuleProps> = ({
       })
       .catch((err) => {
         console.error('Error cargando parashá:', err);
-        if (isMounted) setLoading(false);
+        if (isMounted) {
+          setParasha(null);
+          setLoadError(
+            err instanceof Error && err.message
+              ? err.message
+              : `No se pudo cargar Parashat ${schedule.parashaName}.`
+          );
+          setLoading(false);
+        }
       });
 
     return () => {
       isMounted = false;
     };
-  }, [user]);
+  }, [user, reloadNonce]);
 
   // Sincronizar progreso remoto de Supabase (móvil + web) bidireccionalmente
   useEffect(() => {
+    if (!parasha?.id) return;
     let isCancelled = false;
 
     const runSync = () => {
-      syncParashaWithCloud(user?.id, parasha?.id).then((res) => {
+      syncParashaWithCloud(user?.id, parasha.id).then((res) => {
         if (!isCancelled && res.progress) {
           setProgress(res.progress);
         }
@@ -310,13 +323,24 @@ export const ParashaModule: React.FC<ParashaModuleProps> = ({
   if (!parasha) {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 p-6 flex flex-col items-center justify-center text-center">
-        <p className="text-slate-600 dark:text-slate-300 mb-4">No se pudo cargar la Parashá.</p>
-        <button
-          onClick={onBackToHub}
-          className="px-4 py-2 bg-emerald-600 text-white rounded-xl text-sm font-medium"
-        >
-          Volver al Inicio
-        </button>
+        <p className="text-slate-700 dark:text-slate-200 font-medium max-w-md mb-4">
+          {loadError || `No se pudo cargar Parashat ${schedule.parashaName}.`}
+        </p>
+        <div className="flex items-center gap-3">
+          <button
+            onClick={() => setReloadNonce((n) => n + 1)}
+            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-medium inline-flex items-center gap-2 transition cursor-pointer"
+          >
+            <RotateCcw className="w-4 h-4" />
+            <span>Reintentar</span>
+          </button>
+          <button
+            onClick={onBackToHub}
+            className="px-4 py-2 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-xl text-sm font-medium transition cursor-pointer"
+          >
+            Volver al Inicio
+          </button>
+        </div>
       </div>
     );
   }

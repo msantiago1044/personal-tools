@@ -26,7 +26,7 @@ export { getWeekdayReadingForParasha, transliterateHebrewToSpanish, stripCantill
 export type { WeekdayReading, WeekdayAliyahType, SacredNameOption };
 
 // Claves de almacenamiento local
-const PARASHA_CACHE_PREFIX = 'parasha_data_cache_v6_';
+const PARASHA_CACHE_PREFIX = 'parasha_data_cache_v7_';
 const PARASHA_PROGRESS_PREFIX = 'parasha_progress_';
 const DAILY_READ_KEY = 'parasha_daily_read_record';
 
@@ -242,6 +242,10 @@ export function hebrewToPhoneticSpanish(hebrew: string, sacredName: SacredNameOp
  * - Viernes en la caída del sol (entra Shabat) hasta Sábado en Minjá (~13:30):
  *   7ª Aliyá (Shevií / Maftir) y lectura completa de Shabat.
  */
+function formatLocalDateKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
 export function getDiasporaDailySchedule(now = new Date()): ParashaDailySchedule {
   const dayOfWeek = now.getDay(); // 0 = Domingo, 1 = Lunes, ..., 6 = Sábado
   const hour = now.getHours();
@@ -357,8 +361,8 @@ export function getDiasporaDailySchedule(now = new Date()): ParashaDailySchedule
   }
 
   const targetDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysUntilTargetShabbat);
-  const targetDateKey = `${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, '0')}-${String(targetDate.getDate()).padStart(2, '0')}`;
-  const dateKey = now.toISOString().split('T')[0];
+  const targetDateKey = formatLocalDateKey(targetDate);
+  const dateKey = formatLocalDateKey(now);
 
   // Determinar la parashá activa consultando el calendario perpetuo de la Diáspora
   const calEntry = getParashaEntryForDate(targetDateKey);
@@ -386,9 +390,41 @@ export function getDiasporaDailySchedule(now = new Date()): ParashaDailySchedule
 /**
  * Verifica si un texto está en inglés (para evitar mostrar traducciones JPS por error)
  */
-function isEnglishText(text: string): boolean {
+export function isEnglishText(text: string): boolean {
   if (!text) return false;
-  return /\b(the|and|was|were|in|with|of|unto|said|he|his|sons|begot|earth|blameless|walked|became|corrupt|lawlessness|flood|ark|covenant)\b/i.test(text);
+  const spanishMatches =
+    text.match(/\b(el|la|los|las|de|del|que|en|con|por|para|sobre|como|dijo|cuando|entonces|aquí|tierra|faraón|señor|y)\b/gi) || [];
+  const englishMatches =
+    text.match(/\b(the|and|was|were|with|unto|said|his|shall|that|from|their|they|them|which|upon|behold|earth|blameless|begot|covenant)\b/gi) || [];
+  if (englishMatches.length === 0) return false;
+  return englishMatches.length >= 2 && englishMatches.length > spanishMatches.length;
+}
+
+function inferTorahBookFromRef(ref: string): { book: WeeklyParasha['book']; bookSpanish: string } {
+  const lower = (ref || '').toLowerCase();
+  if (lower.includes('exodus') || lower.includes('éxodo')) {
+    return { book: 'Exodus', bookSpanish: 'Shemot (Éxodo)' };
+  }
+  if (lower.includes('leviticus') || lower.includes('levítico')) {
+    return { book: 'Leviticus', bookSpanish: 'Vayikrá (Levítico)' };
+  }
+  if (lower.includes('numbers') || lower.includes('números')) {
+    return { book: 'Numbers', bookSpanish: 'Bamidbar (Números)' };
+  }
+  if (lower.includes('deuteronomy') || lower.includes('deuteronomio')) {
+    return { book: 'Deuteronomy', bookSpanish: 'Devarim (Deuteronomio)' };
+  }
+  return { book: 'Genesis', bookSpanish: 'Bereshit (Génesis)' };
+}
+
+function flattenSefariaText(raw: any): string[] {
+  if (Array.isArray(raw)) {
+    return raw.flat(Infinity).map((item) => (typeof item === 'string' ? item : String(item ?? '')));
+  }
+  if (typeof raw === 'string' && raw) {
+    return [raw];
+  }
+  return [];
 }
 
 /**
@@ -408,8 +444,10 @@ export async function getWeeklyParasha(targetDate?: Date): Promise<WeeklyParasha
     daysUntilTargetShabbat = 6 - dayOfWeek;
   }
   const targetShabbat = new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysUntilTargetShabbat);
-  const targetDateKey = `${targetShabbat.getFullYear()}-${String(targetShabbat.getMonth() + 1).padStart(2, '0')}-${String(targetShabbat.getDate()).padStart(2, '0')}`;
+  const targetDateKey = formatLocalDateKey(targetShabbat);
   const cacheKey = `${PARASHA_CACHE_PREFIX}${targetDateKey}`;
+  const expectedCanonicalId = getCanonicalParashaId(schedule.parashaId || schedule.parashaName);
+  let expiredValidCache: WeeklyParasha | null = null;
 
   // 1. Revisar caché local en localStorage
   if (typeof window !== 'undefined') {
@@ -429,21 +467,27 @@ export async function getWeeklyParasha(targetDate?: Date): Promise<WeeklyParasha
     if (cached) {
       try {
         const parsed = JSON.parse(cached);
-        const firstVerseSpanish = parsed.aliyot?.[0]?.verses?.[0]?.spanish || '';
+        const sampleSpanish = (parsed.aliyot?.[0]?.verses || [])
+          .slice(0, 3)
+          .map((v: ParashaVerse) => v.spanish || '')
+          .join(' ');
+        const cachedCanonicalId = getCanonicalParashaId(parsed.id || parsed.nameSpanish || '');
         // Si el caché tiene texto en inglés, está incompleto, tiene marcas HTML sucias, o no coincide con la parashá activa
         if (
-          isEnglishText(firstVerseSpanish) ||
+          isEnglishText(sampleSpanish) ||
           !parsed.aliyot ||
           parsed.aliyot.length < 7 ||
           cached.includes('mam-spi') ||
           cached.includes('&thinsp;') ||
           cached.includes('mam-kq') ||
-          (parsed.id && schedule.parashaId && parsed.id !== schedule.parashaId) ||
-          (parsed.nameSpanish && schedule.parashaName && parsed.nameSpanish !== schedule.parashaName)
+          !cachedCanonicalId ||
+          cachedCanonicalId !== expectedCanonicalId
         ) {
           localStorage.removeItem(cacheKey);
         } else if (parsed._cachedAt && Date.now() - parsed._cachedAt < 2 * 24 * 3600 * 1000) {
           return annotateParashaWithWeekdayReading(parsed);
+        } else {
+          expiredValidCache = parsed;
         }
       } catch (e) {
         localStorage.removeItem(cacheKey);
@@ -452,7 +496,7 @@ export async function getWeeklyParasha(targetDate?: Date): Promise<WeeklyParasha
   }
 
   // 2. Comprobar datasets de alta fidelidad precompilados en Español y Hebreo con Niqqud
-  if (schedule.parashaId === 'vayera' || schedule.parashaName === 'Vayerá' || targetDateKey === '2026-10-31') {
+  if (expectedCanonicalId === 'vayera') {
     const data = annotateParashaWithWeekdayReading(PARASHAT_VAYERA_DATA);
     if (typeof window !== 'undefined') {
       localStorage.setItem(cacheKey, JSON.stringify({ ...data, _cachedAt: Date.now() }));
@@ -460,7 +504,7 @@ export async function getWeeklyParasha(targetDate?: Date): Promise<WeeklyParasha
     return data;
   }
 
-  if (schedule.parashaId === 'lechlecha' || schedule.parashaName === 'Lej-Lejá' || targetDateKey === '2026-10-24') {
+  if (expectedCanonicalId === 'lechlecha') {
     const data = annotateParashaWithWeekdayReading(PARASHAT_LECH_LECHA_DATA);
     if (typeof window !== 'undefined') {
       localStorage.setItem(cacheKey, JSON.stringify({ ...data, _cachedAt: Date.now() }));
@@ -468,7 +512,7 @@ export async function getWeeklyParasha(targetDate?: Date): Promise<WeeklyParasha
     return data;
   }
 
-  if (schedule.parashaId === 'noach' || schedule.parashaName === 'Noaj' || targetDateKey === '2026-10-17') {
+  if (expectedCanonicalId === 'noach') {
     const data = annotateParashaWithWeekdayReading(PARASHAT_NOACH_DATA);
     if (typeof window !== 'undefined') {
       localStorage.setItem(cacheKey, JSON.stringify({ ...data, _cachedAt: Date.now() }));
@@ -490,9 +534,10 @@ export async function getWeeklyParasha(targetDate?: Date): Promise<WeeklyParasha
         const nameEn = pItem.displayValue?.en || '';
         const nameHe = pItem.displayValue?.he || '';
         const fullRef = pItem.ref || '';
+        const sefariaCanonicalId = getCanonicalParashaId(nameEn);
 
-        // Si la parashá devuelta coincide con nuestros datasets precompilados, usarlos de inmediato
-        if (nameEn.toLowerCase().includes('vaye') || fullRef.toLowerCase().includes('genesis 18:1')) {
+        // Si la parashá devuelta coincide exactamente con nuestros datasets precompilados, usarlos de inmediato
+        if (sefariaCanonicalId === 'vayera') {
           const data = annotateParashaWithWeekdayReading(PARASHAT_VAYERA_DATA);
           if (typeof window !== 'undefined') {
             localStorage.setItem(cacheKey, JSON.stringify({ ...data, _cachedAt: Date.now() }));
@@ -500,7 +545,7 @@ export async function getWeeklyParasha(targetDate?: Date): Promise<WeeklyParasha
           return data;
         }
 
-        if (nameEn.toLowerCase().includes('lech') || nameEn.toLowerCase().includes('lej') || fullRef.toLowerCase().includes('genesis 12:1')) {
+        if (sefariaCanonicalId === 'lechlecha') {
           const data = annotateParashaWithWeekdayReading(PARASHAT_LECH_LECHA_DATA);
           if (typeof window !== 'undefined') {
             localStorage.setItem(cacheKey, JSON.stringify({ ...data, _cachedAt: Date.now() }));
@@ -508,7 +553,7 @@ export async function getWeeklyParasha(targetDate?: Date): Promise<WeeklyParasha
           return data;
         }
 
-        if (nameEn.toLowerCase().includes('noa') || fullRef.toLowerCase().includes('genesis 6:9')) {
+        if (sefariaCanonicalId === 'noach') {
           const data = annotateParashaWithWeekdayReading(PARASHAT_NOACH_DATA);
           if (typeof window !== 'undefined') {
             localStorage.setItem(cacheKey, JSON.stringify({ ...data, _cachedAt: Date.now() }));
@@ -525,25 +570,61 @@ export async function getWeeklyParasha(targetDate?: Date): Promise<WeeklyParasha
           const meta = ALIYOT_META[idx];
 
           try {
-            const textRes = await fetch(`https://www.sefaria.org/api/texts/${encodeURIComponent(aliyahRef)}?context=0&ven=${encodeURIComponent(spanishVersionTitle)}`);
+            let hebrewVerses: string[] = [];
+            let spanishVerses: string[] = [];
+
+            const textRes = await fetch(
+              `https://www.sefaria.org/api/texts/${encodeURIComponent(aliyahRef)}?context=0&ven=${encodeURIComponent(spanishVersionTitle)}`
+            );
             if (textRes.ok) {
               const textData = await textRes.json();
-              let hebrewVerses: string[] = [];
-              if (Array.isArray(textData.he)) {
-                hebrewVerses = Array.isArray(textData.he[0]) ? textData.he.flat(Infinity) : textData.he;
-              } else {
-                hebrewVerses = [textData.he || ''];
-              }
+              hebrewVerses = flattenSefariaText(textData.he);
+              spanishVerses = flattenSefariaText(textData.text);
+            }
 
-              let englishSpanishVerses: string[] = [];
-              if (Array.isArray(textData.text)) {
-                englishSpanishVerses = Array.isArray(textData.text[0]) ? textData.text.flat(Infinity) : textData.text;
-              } else {
-                englishSpanishVerses = [textData.text || ''];
-              }
+            const sampleSp = spanishVerses.slice(0, 3).join(' ');
+            const needsV3Fallback =
+              !textRes.ok ||
+              spanishVerses.length === 0 ||
+              spanishVerses.every((s) => !s?.trim()) ||
+              isEnglishText(sampleSp);
 
+            if (needsV3Fallback) {
+              try {
+                const v3Res = await fetch(
+                  `https://www.sefaria.org/api/v3/texts/${encodeURIComponent(aliyahRef)}?version=hebrew&version=spanish`
+                );
+                if (v3Res.ok) {
+                  const v3Data = await v3Res.json();
+                  const versions: any[] = Array.isArray(v3Data.versions) ? v3Data.versions : [];
+                  const heVer = versions.find(
+                    (v) => v?.language === 'he' || v?.actualLanguage === 'he'
+                  );
+                  const spVer = versions.find(
+                    (v) =>
+                      v?.actualLanguage === 'es' ||
+                      (v?.languageFamilyName || '').toLowerCase() === 'spanish' ||
+                      (v?.versionTitle || '').toLowerCase().includes('español')
+                  );
+                  if (heVer?.text) {
+                    const v3He = flattenSefariaText(heVer.text);
+                    if (v3He.length > 0) hebrewVerses = v3He;
+                  }
+                  if (spVer?.text) {
+                    const v3Sp = flattenSefariaText(spVer.text);
+                    if (v3Sp.length > 0 && !isEnglishText(v3Sp.slice(0, 3).join(' '))) {
+                      spanishVerses = v3Sp;
+                    }
+                  }
+                }
+              } catch (v3Err) {
+                console.warn(`Error en respaldo Sefaria v3 para aliyá ${idx + 1}:`, v3Err);
+              }
+            }
+
+            if (hebrewVerses.length > 0 && spanishVerses.length > 0) {
               const verses: ParashaVerse[] = hebrewVerses.map((heb, vIdx) => {
-                const rawSp = englishSpanishVerses[vIdx] || '';
+                const rawSp = spanishVerses[vIdx] || '';
                 const sanitized = cleanSacredNames(rawSp);
                 return {
                   verseNumber: vIdx + 1,
@@ -567,14 +648,25 @@ export async function getWeeklyParasha(targetDate?: Date): Promise<WeeklyParasha
           }
         }
 
+        const firstAliyahSample = (aliyot[0]?.verses || [])
+          .slice(0, 3)
+          .map((v) => v.spanish || '')
+          .join(' ');
+
         // Si todas las aliyot se descargaron y la primera no está en inglés
-        if (aliyot.length >= 7 && !isEnglishText(aliyot[0]?.verses?.[0]?.spanish || '')) {
+        if (aliyot.length >= 7 && !isEnglishText(firstAliyahSample)) {
+          const { book, bookSpanish } = inferTorahBookFromRef(fullRef);
+          const resolvedId = sefariaCanonicalId || expectedCanonicalId;
+          const resolvedNameSpanish =
+            sefariaCanonicalId === expectedCanonicalId && schedule.parashaName
+              ? schedule.parashaName
+              : nameEn;
           const rawResult: WeeklyParasha = {
-            id: nameEn.toLowerCase().replace(/[^a-z0-9]/g, ''),
-            nameHebrew: nameHe,
-            nameSpanish: nameEn,
-            book: 'Genesis',
-            bookSpanish: 'Bereshit (Génesis)',
+            id: resolvedId,
+            nameHebrew: nameHe || schedule.parashaHebrew,
+            nameSpanish: resolvedNameSpanish,
+            book,
+            bookSpanish,
             ref: fullRef,
             aliyot,
             summary: pItem.description?.en ? cleanSacredNames(pItem.description.en) : undefined,
@@ -592,18 +684,38 @@ export async function getWeeklyParasha(targetDate?: Date): Promise<WeeklyParasha
     console.warn('Error conectando a Sefaria para Parashá:', err);
   }
 
-  // 4. Respaldo garantizado según la fecha objetivo
-  const fallbackRaw =
-    schedule.parashaId === 'vayera' || schedule.parashaName === 'Vayerá'
-      ? PARASHAT_VAYERA_DATA
-      : schedule.parashaName === 'Lej-Lejá'
-      ? PARASHAT_LECH_LECHA_DATA
-      : PARASHAT_NOACH_DATA;
-  const fallbackData = annotateParashaWithWeekdayReading(fallbackRaw);
-  if (typeof window !== 'undefined') {
-    localStorage.setItem(cacheKey, JSON.stringify({ ...fallbackData, _cachedAt: Date.now() }));
+  // 4. Respaldo estricto: únicamente datasets propios coincidentes o caché expirado de la misma Parashá
+  if (expectedCanonicalId === 'vayera') {
+    const data = annotateParashaWithWeekdayReading(PARASHAT_VAYERA_DATA);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(cacheKey, JSON.stringify({ ...data, _cachedAt: Date.now() }));
+    }
+    return data;
   }
-  return fallbackData;
+
+  if (expectedCanonicalId === 'lechlecha') {
+    const data = annotateParashaWithWeekdayReading(PARASHAT_LECH_LECHA_DATA);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(cacheKey, JSON.stringify({ ...data, _cachedAt: Date.now() }));
+    }
+    return data;
+  }
+
+  if (expectedCanonicalId === 'noach') {
+    const data = annotateParashaWithWeekdayReading(PARASHAT_NOACH_DATA);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(cacheKey, JSON.stringify({ ...data, _cachedAt: Date.now() }));
+    }
+    return data;
+  }
+
+  if (expiredValidCache) {
+    return annotateParashaWithWeekdayReading(expiredValidCache);
+  }
+
+  throw new Error(
+    `No se pudo descargar Parashat ${schedule.parashaName} desde Sefaria. Verifica tu conexión e intenta nuevamente.`
+  );
 }
 
 /**
@@ -668,8 +780,13 @@ export function getAliyahStats(progress: ParashaProgress | undefined, aliyahNumb
   // Revisar si fue leída hoy
   const schedule = getDiasporaDailySchedule();
   let isReadToday = false;
-  if (lastReadAt && lastReadAt.startsWith(schedule.dateKey)) {
-    isReadToday = true;
+  if (lastReadAt) {
+    try {
+      const parsed = new Date(lastReadAt);
+      if (!isNaN(parsed.getTime()) && formatLocalDateKey(parsed) === schedule.dateKey) {
+        isReadToday = true;
+      }
+    } catch {}
   }
 
   return {
@@ -698,10 +815,10 @@ export function getCanonicalParashaId(input?: string): string {
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-z0-9]/g, '');
 
-  if (clean.includes('vayera') || clean.includes('wayera') || clean === 'vaye' || clean === 'parashatvayera') return 'vayera';
+  if (clean === 'vayera' || clean === 'wayera' || clean === 'parashatvayera') return 'vayera';
   if (clean.includes('vayeilech') || clean.includes('vayelech')) return 'vayeilech';
   if (clean.includes('lechlecha') || clean.includes('lejleja') || clean === 'lech' || clean === 'lej') return 'lechlecha';
-  if (clean.includes('noa') || clean.includes('noah')) return 'noach';
+  if (clean === 'noach' || clean === 'noah' || clean === 'noaj' || clean === 'parashatnoach') return 'noach';
   if (clean.includes('bereshit')) return 'bereshit';
   if (clean.includes('chayeisara') || clean.includes('jayeisara') || clean.includes('hayesarah')) return 'chayeisara';
   if (clean.includes('toledot') || clean.includes('toldot')) return 'toldot';
@@ -916,11 +1033,8 @@ export function isDailyAliyahReadToday(userId?: string): boolean {
           if (Array.isArray(record.completedAliyot)) {
             if (targetNum === 0 && record.completedAliyot.length >= 7) return true;
             if (targetNum > 0 && record.completedAliyot.includes(targetNum)) return true;
-          }
-          if (targetNum === 0) {
-            if (record.completedAliyah === 0) return true;
-          } else {
-            if (record.completedAliyah === targetNum || record.completedAliyah >= targetNum) return true;
+          } else if (record.completedAliyah === targetNum) {
+            return true;
           }
         }
       }
@@ -933,7 +1047,7 @@ export function isDailyAliyahReadToday(userId?: string): boolean {
     const FOURTEEN_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
     const nowMs = Date.now();
     const isRecentCycle = (dateStr?: string) => {
-      if (!dateStr) return true; // Si no hay timestamp explícito pero está en el progreso local, pertenece al ciclo activo
+      if (!dateStr) return false;
       const ms = new Date(dateStr).getTime();
       return !isNaN(ms) && (nowMs - ms) <= FOURTEEN_DAYS_MS;
     };
@@ -1026,10 +1140,10 @@ export async function syncParashaWithCloud(
           const metaAliyot = Array.isArray(metaDailyRead.completedAliyot) ? metaDailyRead.completedAliyot : [];
           if (
             metaDailyRead.completedFull ||
-            completedAl === schedule.targetAliyahNumber ||
-            metaAliyot.includes(schedule.targetAliyahNumber) ||
-            (completedAl >= schedule.targetAliyahNumber && schedule.targetAliyahNumber > 0) ||
-            schedule.targetAliyahNumber === 0
+            (schedule.targetAliyahNumber === 0 && (completedAl === 0 || metaAliyot.length >= 7)) ||
+            (schedule.targetAliyahNumber > 0 &&
+              (metaAliyot.includes(schedule.targetAliyahNumber) ||
+                (metaAliyot.length === 0 && completedAl === schedule.targetAliyahNumber)))
           ) {
             const storageKey = `${DAILY_READ_KEY}_${userId || 'guest'}`;
             localStorage.setItem(storageKey, JSON.stringify(metaDailyRead));
@@ -1175,7 +1289,7 @@ export async function syncParashaWithCloud(
     const FOURTEEN_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
     const nowMs = Date.now();
     const isRecentCycle = (dateStr?: string) => {
-      if (!dateStr) return true;
+      if (!dateStr) return false;
       const ms = new Date(dateStr).getTime();
       return !isNaN(ms) && (nowMs - ms) <= FOURTEEN_DAYS_MS;
     };
@@ -1193,10 +1307,6 @@ export async function syncParashaWithCloud(
       if (isRecentCycle(aliyahTime)) {
         readToday = true;
       }
-    }
-
-    if (!readToday && matchingRow?.date_key === schedule.dateKey) {
-      readToday = true;
     }
 
     if (readToday) {
