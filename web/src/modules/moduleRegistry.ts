@@ -51,6 +51,10 @@ const PgnPrepModule = React.lazy(() =>
   import('../pages/pgn/PgnPrepModule').then((m) => ({ default: m.PgnPrepModule }))
 );
 
+const UnadGpModule = React.lazy(() =>
+  import('../pages/unad_gp/UnadGpModule').then((m) => ({ default: m.UnadGpModule }))
+);
+
 const HebrewSrsModule = React.lazy(() =>
   import('../pages/hebrew_srs/HebrewSrsModule').then((m) => ({ default: m.HebrewSrsModule }))
 );
@@ -237,6 +241,19 @@ export const MODULE_REGISTRY: ModuleManifest[] = [
     status: 'active',
     badge: 'Mérito 2026',
     component: PgnPrepModule,
+  },
+  {
+    id: 'unad_gp',
+    name: 'Especialización GP · UNAD',
+    shortName: 'Esp. GP UNAD',
+    description: 'Aprendizaje activo de los 3 cursos (Fases 1–3): Humanitarian Smart Cities, Métodos de Optimización y SCM.',
+    emoji: '🎓',
+    icon: 'graduation-cap',
+    route: '/unad-gp',
+    hashAliases: ['unad', 'unad-gp', 'especializacion', 'gp'],
+    status: 'active',
+    badge: 'I Periodo',
+    component: UnadGpModule,
   },
   {
     id: 'hebrew_srs',
