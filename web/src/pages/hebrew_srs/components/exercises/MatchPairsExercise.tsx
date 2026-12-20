@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { MatchPairToken } from '../../types/hebrewSrs.types';
 import { HebrewAudioService } from '../../services/hebrewAudio';
 import { Zap, CheckCircle2, ArrowRight } from 'lucide-react';
@@ -24,9 +24,23 @@ export const MatchPairsExercise: React.FC<MatchPairsExerciseProps> = ({
   const [matchedTokenIds, setMatchedTokenIds] = useState<string[]>([]);
   const [startTime] = useState(performance.now());
   const [wrongPair, setWrongPair] = useState<[string, string] | null>(null);
+  const hasCompletedRef = useRef(false);
+  const completeTimerRef = useRef<number | null>(null);
+  const wrongTimerRef = useRef<number | null>(null);
+
+  const finishOnce = (reactionTimeMs: number) => {
+    if (hasCompletedRef.current) return;
+    hasCompletedRef.current = true;
+    if (completeTimerRef.current !== null) {
+      window.clearTimeout(completeTimerRef.current);
+      completeTimerRef.current = null;
+    }
+    onComplete(true, reactionTimeMs);
+  };
 
   // Seleccionar 4 pares aleatorios y desordenarlos
   useEffect(() => {
+    hasCompletedRef.current = false;
     const selectedPairs = [...items].sort(() => Math.random() - 0.5).slice(0, 4);
 
     const generatedTiles: Tile[] = [];
@@ -48,6 +62,17 @@ export const MatchPairsExercise: React.FC<MatchPairsExerciseProps> = ({
     setTiles(generatedTiles.sort(() => Math.random() - 0.5));
     setMatchedTokenIds([]);
     setSelectedTile(null);
+
+    return () => {
+      if (completeTimerRef.current !== null) {
+        window.clearTimeout(completeTimerRef.current);
+        completeTimerRef.current = null;
+      }
+      if (wrongTimerRef.current !== null) {
+        window.clearTimeout(wrongTimerRef.current);
+        wrongTimerRef.current = null;
+      }
+    };
   }, [items]);
 
   const handleTileClick = (tile: Tile) => {
@@ -76,14 +101,14 @@ export const MatchPairsExercise: React.FC<MatchPairsExerciseProps> = ({
         // Si completó los 4 pares
         if (newMatched.length === 4) {
           const reactionTime = Math.round(performance.now() - startTime);
-          setTimeout(() => {
-            onComplete(true, reactionTime);
+          completeTimerRef.current = window.setTimeout(() => {
+            finishOnce(reactionTime);
           }, 700);
         }
       } else {
         // Error de emparejamiento
         setWrongPair([selectedTile.id, tile.id]);
-        setTimeout(() => {
+        wrongTimerRef.current = window.setTimeout(() => {
           setWrongPair(null);
           setSelectedTile(null);
         }, 500);
@@ -165,7 +190,7 @@ export const MatchPairsExercise: React.FC<MatchPairsExerciseProps> = ({
             <span>¡Excelente velocidad de asociación!</span>
           </div>
           <button
-            onClick={() => onComplete(true, Math.round(performance.now() - startTime))}
+            onClick={() => finishOnce(Math.round(performance.now() - startTime))}
             className="py-2 px-4 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center gap-1 shadow-md hover:bg-emerald-700"
           >
             <span>Continuar</span>

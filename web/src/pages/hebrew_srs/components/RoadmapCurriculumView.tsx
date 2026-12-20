@@ -1,17 +1,31 @@
-import React from 'react';
-import { CURRICULUM_PHASES } from '../services/seedData';
-import { CurriculumPhaseNumber } from '../types/hebrewSrs.types';
-import { CheckCircle2, Lock, Sparkles, BookOpen, Layers } from 'lucide-react';
+import React, { useMemo } from 'react';
+import { CURRICULUM_PHASES, SEED_HEBREW_CARDS } from '../services/seedData';
+import { getPhaseProgressStats } from '../services/srsAlgorithm';
+import {
+  CurriculumPhaseNumber,
+  HebrewCard,
+  UserCardProgress,
+} from '../types/hebrewSrs.types';
+import { CheckCircle2, Sparkles, BookOpen } from 'lucide-react';
 
 interface RoadmapCurriculumViewProps {
   activePhase: CurriculumPhaseNumber;
+  cards?: HebrewCard[];
+  progress?: UserCardProgress[];
   onSelectPhase?: (phase: CurriculumPhaseNumber) => void;
 }
 
 export const RoadmapCurriculumView: React.FC<RoadmapCurriculumViewProps> = ({
   activePhase,
+  cards = SEED_HEBREW_CARDS,
+  progress = [],
   onSelectPhase,
 }) => {
+  const phaseStatsMap = useMemo(() => {
+    const stats = getPhaseProgressStats(cards, progress);
+    return new Map(stats.map((s) => [s.phase, s]));
+  }, [cards, progress]);
+
   return (
     <div className="w-full max-w-4xl mx-auto space-y-6">
       {/* Banner de Bienvenida a la Ruta Litúrgica */}
@@ -25,8 +39,8 @@ export const RoadmapCurriculumView: React.FC<RoadmapCurriculumViewProps> = ({
             5 Fases para Leer Textos Sagrados con Niqqud
           </h2>
           <p className="text-xs sm:text-sm text-indigo-100">
-            Avanzas de forma natural desde los sonidos de las vocales abiertas hasta la lectura
-            completa del <em>Shemá Yisrael</em>, las <em>Berajot</em> del Siddur y el <em>Génesis</em>.
+            Avanzas automáticamente al dominar cada fase (80% en nivel 2+) o puedes pulsar
+            cualquier fase para estudiarla directamente.
           </p>
         </div>
       </div>
@@ -35,7 +49,12 @@ export const RoadmapCurriculumView: React.FC<RoadmapCurriculumViewProps> = ({
       <div className="space-y-4">
         {CURRICULUM_PHASES.map((phase) => {
           const isCurrent = phase.number === activePhase;
-          const isPassed = phase.number < activePhase;
+          const stat = phaseStatsMap.get(phase.number);
+          const totalCards = stat?.totalCards || phase.totalCards;
+          const progressedCards = stat?.progressedCards || 0;
+          const percentComplete = stat?.percentComplete || 0;
+          const isMastered = totalCards > 0 && progressedCards / totalCards >= 0.8;
+          const isPassed = phase.number < activePhase || isMastered;
 
           return (
             <div
@@ -82,18 +101,39 @@ export const RoadmapCurriculumView: React.FC<RoadmapCurriculumViewProps> = ({
                       Dominada
                     </span>
                   ) : (
-                    <span className="px-3 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-400 text-xs font-medium flex items-center gap-1">
-                      <Lock className="w-3 h-3" />
-                      Por desbloquear
+                    <span className="px-3 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-medium">
+                      Disponible • {progressedCards}/{totalCards}
                     </span>
                   )}
                 </div>
               </div>
 
-              <div className="pt-3 space-y-2">
+              <div className="pt-3 space-y-3">
                 <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
                   {phase.description}
                 </p>
+
+                {/* Barra de progreso real de la fase */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    <span>
+                      Progreso: {progressedCards} / {totalCards} tarjetas (nivel 2+)
+                    </span>
+                    <span>{percentComplete}%</span>
+                  </div>
+                  <div className="w-full h-2 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${
+                        isPassed
+                          ? 'bg-emerald-500'
+                          : isCurrent
+                          ? 'bg-indigo-600'
+                          : 'bg-slate-400 dark:bg-slate-500'
+                      }`}
+                      style={{ width: `${percentComplete}%` }}
+                    />
+                  </div>
+                </div>
 
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/40 border border-slate-100 dark:border-slate-700 flex items-center gap-2 text-xs">
                   <BookOpen className="w-4 h-4 text-amber-500 flex-shrink-0" />

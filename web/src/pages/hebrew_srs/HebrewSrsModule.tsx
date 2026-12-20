@@ -97,6 +97,8 @@ export const HebrewSrsModule: React.FC<ModuleProps> = ({ user, onBackToHub }) =>
         {activeTab === 'roadmap' && (
           <RoadmapCurriculumView
             activePhase={activePhase}
+            cards={cards}
+            progress={progress}
             onSelectPhase={(phase) => setActivePhase(phase)}
           />
         )}

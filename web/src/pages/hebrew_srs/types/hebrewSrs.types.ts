@@ -66,6 +66,7 @@ export interface HebrewCard {
 // 2. Par Mínimo (Discriminación fonológica entre semejantes)
 export interface MinimalPairItem {
   id: string;
+  phase?: CurriculumPhaseNumber;
   prompt_symbol: string;
   correct_transliteration: string;
   options: {
@@ -80,6 +81,7 @@ export interface MinimalPairItem {
 // 3. Decodificación Inversa / Cloze (Completar Niqqud activo)
 export interface ClozeNiqqudItem {
   id: string;
+  phase?: CurriculumPhaseNumber;
   base_consonant: string;
   consonant_name: string;
   target_sound: string; // ej. "ba"
@@ -97,6 +99,7 @@ export interface ClozeNiqqudItem {
 // 4. Ensamblador de Sílabas Bíblicas (Duolingo Style Word Builder)
 export interface SyllableBuilderItem {
   id: string;
+  phase?: CurriculumPhaseNumber;
   word_hebrew: string;
   transliteration: string;
   meaning_es: string;
@@ -109,6 +112,7 @@ export interface SyllableBuilderItem {
 // 5. Emparejamiento Rápido de Fichas (Match Pairs)
 export interface MatchPairToken {
   id: string;
+  phase?: CurriculumPhaseNumber;
   symbol: string;
   sound: string;
 }
@@ -122,6 +126,7 @@ export interface SiddurPhraseWord {
 
 export interface SiddurPhraseItem {
   id: string;
+  phase?: CurriculumPhaseNumber;
   title: string;
   source: string; // ej. "Shemá Yisrael • Dt. 6:4"
   phrase_hebrew: string;
@@ -233,4 +238,18 @@ export interface DailyReviewStats {
   levelDistribution: Record<SRSLevel, number>;
   streak: StreakData;
   activePhase: CurriculumPhaseNumber;
+}
+
+export interface RotationState {
+  completedSessionsCount: number;
+  recentItemIds: string[];
+}
+
+export interface PhaseProgressStat {
+  phase: CurriculumPhaseNumber;
+  totalCards: number;
+  reviewedCards: number;
+  progressedCards: number;
+  masteredCards: number;
+  percentComplete: number;
 }

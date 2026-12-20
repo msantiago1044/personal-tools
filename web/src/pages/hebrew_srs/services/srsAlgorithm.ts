@@ -16,6 +16,8 @@ import {
   DynamicSessionExercise,
   DailySessionSummary,
   CurriculumPhaseNumber,
+  PhaseProgressStat,
+  MatchPairToken,
 } from '../types/hebrewSrs.types';
 
 import {
@@ -24,6 +26,7 @@ import {
   SEED_SYLLABLE_BUILDERS,
   SEED_MATCH_PAIRS,
   SEED_SIDDUR_PHRASES,
+  CURRICULUM_PHASES,
 } from './seedData';
 
 /**
@@ -140,134 +143,472 @@ export function updateStreakOnSessionComplete(currentStreak: StreakData): Streak
   };
 }
 
+export interface DailySessionOptions {
+  recentItemIds?: string[];
+  sessionSeed?: number;
+  today?: string;
+}
+
+/**
+ * Calcula estadísticas de avance real por cada una de las 5 fases curriculares.
+ */
+export function getPhaseProgressStats(
+  cards: HebrewCard[],
+  progressList: UserCardProgress[]
+): PhaseProgressStat[] {
+  const progressMap = new Map(progressList.map((p) => [p.card_id, p]));
+  const phases: CurriculumPhaseNumber[] = [1, 2, 3, 4, 5];
+
+  return phases.map((phase) => {
+    const phaseCards = cards.filter((c) => (c.phase || 1) === phase);
+    const totalCards = phaseCards.length;
+    let reviewedCards = 0;
+    let progressedCards = 0;
+    let masteredCards = 0;
+
+    for (const card of phaseCards) {
+      const prog = progressMap.get(card.id);
+      if (prog) {
+        if (prog.repetitions > 0) reviewedCards++;
+        if (prog.srs_level >= 2) progressedCards++;
+        if (prog.srs_level >= 4) masteredCards++;
+      }
+    }
+
+    const percentComplete =
+      totalCards > 0 ? Math.round((progressedCards / totalCards) * 100) : 0;
+
+    return {
+      phase,
+      totalCards,
+      reviewedCards,
+      progressedCards,
+      masteredCards,
+      percentComplete,
+    };
+  });
+}
+
+/**
+ * Evalúa si el usuario dominó lo suficiente la fase actual (>= 80% en nivel >= 2)
+ * para avanzar automáticamente a la siguiente fase curricular.
+ */
+export function evaluatePhaseAdvancement(
+  cards: HebrewCard[],
+  progressList: UserCardProgress[],
+  currentPhase: CurriculumPhaseNumber
+): { advanced: boolean; nextPhase: CurriculumPhaseNumber; reason?: string } {
+  if (currentPhase >= 5) {
+    return { advanced: false, nextPhase: currentPhase };
+  }
+
+  const stats = getPhaseProgressStats(cards, progressList);
+  const currentStat = stats.find((s) => s.phase === currentPhase);
+
+  if (
+    currentStat &&
+    currentStat.totalCards > 0 &&
+    currentStat.progressedCards / currentStat.totalCards >= 0.8
+  ) {
+    const nextPhase = (currentPhase + 1) as CurriculumPhaseNumber;
+    const nextPhaseMeta = CURRICULUM_PHASES.find((p) => p.number === nextPhase);
+    return {
+      advanced: true,
+      nextPhase,
+      reason: `¡Superaste la Fase ${currentPhase} (${currentStat.progressedCards}/${currentStat.totalCards} tarjetas avanzaron de nivel)! Se activó ${
+        nextPhaseMeta ? nextPhaseMeta.title : `Fase ${nextPhase}`
+      }.`,
+    };
+  }
+
+  return { advanced: false, nextPhase: currentPhase };
+}
+
+function getLastReviewedTimestamp(prog?: UserCardProgress): number {
+  if (!prog?.last_reviewed_at) return 0;
+  const ts = new Date(prog.last_reviewed_at).getTime();
+  return isNaN(ts) ? 0 : ts;
+}
+
+function sortLeastRecentFirst<T extends { id: string }>(
+  items: T[],
+  recentIds: string[]
+): T[] {
+  return [...items].sort((a, b) => {
+    const idxA = recentIds.indexOf(a.id);
+    const idxB = recentIds.indexOf(b.id);
+    const rankA = idxA === -1 ? -1 : idxA;
+    const rankB = idxB === -1 ? -1 : idxB;
+    return rankA - rankB;
+  });
+}
+
+function pickNextRotatingItem<T extends { id: string; phase?: CurriculumPhaseNumber }>(
+  pool: T[],
+  phase: CurriculumPhaseNumber,
+  usedIds: Set<string>,
+  recentIds: string[],
+  seed: number,
+  options?: { strictPhaseOnly?: boolean }
+): T | null {
+  const available = pool.filter((item) => !usedIds.has(item.id));
+  if (available.length === 0) return null;
+
+  const recentSet = new Set(recentIds);
+  const safeSeed = Math.abs(seed);
+
+  const tier1 = available.filter(
+    (item) => (item.phase ?? 1) === phase && !recentSet.has(item.id)
+  );
+  if (tier1.length > 0) {
+    return tier1[safeSeed % tier1.length];
+  }
+
+  if (options?.strictPhaseOnly) {
+    const samePhaseFallback = sortLeastRecentFirst(
+      available.filter((item) => (item.phase ?? 1) === phase),
+      recentIds
+    );
+    return samePhaseFallback[0] || null;
+  }
+
+  const tier2 = available.filter(
+    (item) => (item.phase ?? 1) <= phase && !recentSet.has(item.id)
+  );
+  if (tier2.length > 0) {
+    return tier2[safeSeed % tier2.length];
+  }
+
+  const tier3 = available.filter((item) => !recentSet.has(item.id));
+  if (tier3.length > 0) {
+    return tier3[safeSeed % tier3.length];
+  }
+
+  const tier4 = sortLeastRecentFirst(
+    available.filter((item) => (item.phase ?? 1) === phase),
+    recentIds
+  );
+  if (tier4.length > 0) {
+    return tier4[0];
+  }
+
+  const tier5 = sortLeastRecentFirst(available, recentIds);
+  return tier5[0] || null;
+}
+
+function pickMatchPairTokensForPhase(
+  pool: MatchPairToken[],
+  phase: CurriculumPhaseNumber,
+  seed: number
+): MatchPairToken[] {
+  const safeSeed = Math.abs(seed);
+  const targetCount = 6;
+  const picked: MatchPairToken[] = [];
+  const usedIds = new Set<string>();
+
+  const rotate = (list: MatchPairToken[]) => {
+    if (list.length === 0) return list;
+    const offset = safeSeed % list.length;
+    return [...list.slice(offset), ...list.slice(0, offset)];
+  };
+
+  const tiers = [
+    rotate(pool.filter((t) => (t.phase ?? 1) === phase)),
+    rotate(pool.filter((t) => (t.phase ?? 1) < phase)),
+    rotate(pool.filter((t) => (t.phase ?? 1) > phase)),
+  ];
+
+  for (const tier of tiers) {
+    for (const token of tier) {
+      if (picked.length >= targetCount) break;
+      if (!usedIds.has(token.id)) {
+        usedIds.add(token.id);
+        picked.push(token);
+      }
+    }
+    if (picked.length >= targetCount) break;
+  }
+
+  return picked;
+}
+
 /**
  * Generador Inteligente de la Sesión Diaria (10 Ejercicios Balanceados)
- * Fusiona los 9 métodos sin requerir configuración del usuario
+ * Prioriza la fase activa, evita repetir tarjetas/ejercicios en la misma sesión
+ * y rota el contenido usando recentItemIds y sessionSeed.
  */
 export function generateDailySession(
   cards: HebrewCard[],
   progressList: UserCardProgress[],
-  activePhase: CurriculumPhaseNumber = 1
+  activePhase: CurriculumPhaseNumber = 1,
+  options: DailySessionOptions = {}
 ): DynamicSessionExercise[] {
-  const today = getTodayISODate();
+  const today = options.today || getTodayISODate();
+  const recentItemIds = options.recentItemIds || [];
+  const sessionSeed = Math.abs(options.sessionSeed ?? 0);
   const progressMap = new Map(progressList.map((p) => [p.card_id, p]));
 
-  // 1. Identificar tarjetas pendientes hoy
-  const dueCards = cards.filter((c) => {
-    const prog = progressMap.get(c.id);
+  const isDue = (card: HebrewCard) => {
+    const prog = progressMap.get(card.id);
     return !prog || prog.next_review_date <= today;
+  };
+
+  const rotateBySeed = <T,>(list: T[]): T[] => {
+    if (list.length <= 1) return list;
+    const offset = sessionSeed % list.length;
+    return [...list.slice(offset), ...list.slice(0, offset)];
+  };
+
+  // Bucket 1: Pendientes en la fase activa (nuevas primero, luego nivel más bajo, luego más antiguas)
+  const bucket1 = rotateBySeed(
+    cards.filter((c) => (c.phase || 1) === activePhase && isDue(c))
+  ).sort((a, b) => {
+    const pa = progressMap.get(a.id);
+    const pb = progressMap.get(b.id);
+    if (!pa && pb) return -1;
+    if (pa && !pb) return 1;
+    const lvlDiff = (pa?.srs_level || 1) - (pb?.srs_level || 1);
+    if (lvlDiff !== 0) return lvlDiff;
+    return getLastReviewedTimestamp(pa) - getLastReviewedTimestamp(pb);
   });
+
+  // Bucket 2: Repasos pendientes de fases anteriores
+  const bucket2 = cards
+    .filter((c) => (c.phase || 1) < activePhase && isDue(c))
+    .sort((a, b) => {
+      const pa = progressMap.get(a.id);
+      const pb = progressMap.get(b.id);
+      const dateA = pa?.next_review_date || '';
+      const dateB = pb?.next_review_date || '';
+      if (dateA !== dateB) return dateA.localeCompare(dateB);
+      return getLastReviewedTimestamp(pa) - getLastReviewedTimestamp(pb);
+    });
+
+  // Bucket 3: Vista previa de la siguiente fase cuando la actual ya está al día
+  const nextPhase = Math.min(5, activePhase + 1) as CurriculumPhaseNumber;
+  const bucket3 =
+    activePhase < 5
+      ? rotateBySeed(cards.filter((c) => (c.phase || 1) === nextPhase && isDue(c)))
+      : [];
+
+  // Bucket 4: Tarjetas repasadas hace más tiempo (fase activa primero, luego el resto)
+  const bucket4Active = rotateBySeed(
+    cards.filter((c) => (c.phase || 1) === activePhase && !isDue(c))
+  ).sort(
+    (a, b) =>
+      getLastReviewedTimestamp(progressMap.get(a.id)) -
+      getLastReviewedTimestamp(progressMap.get(b.id))
+  );
+
+  const bucket4Rest = rotateBySeed(
+    cards.filter((c) => (c.phase || 1) !== activePhase)
+  ).sort(
+    (a, b) =>
+      getLastReviewedTimestamp(progressMap.get(a.id)) -
+      getLastReviewedTimestamp(progressMap.get(b.id))
+  );
+
+  const usedCardIds = new Set<string>();
+  const usedItemIds = new Set<string>();
+  const selectedCards: HebrewCard[] = [];
+
+  for (const bucket of [bucket1, bucket2, bucket3, bucket4Active, bucket4Rest]) {
+    for (const card of bucket) {
+      if (selectedCards.length >= 6) break;
+      if (!usedCardIds.has(card.id)) {
+        usedCardIds.add(card.id);
+        selectedCards.push(card);
+      }
+    }
+    if (selectedCards.length >= 6) break;
+  }
 
   const sessionQueue: DynamicSessionExercise[] = [];
   let exerciseIndex = 0;
 
-  // Si hay pendientes, introducirlas con formatos interactivos adaptativos
-  for (const card of dueCards.slice(0, 6)) {
+  // 1. Hasta 6 ejercicios vinculados a tarjetas únicas con formato adaptativo
+  for (let i = 0; i < selectedCards.length; i++) {
+    const card = selectedCards[i];
     exerciseIndex++;
     const prog = progressMap.get(card.id);
     const level = prog ? prog.srs_level : 1;
+    const cardPhase = (card.phase || activePhase) as CurriculumPhaseNumber;
 
-    if (level === 1) {
-      // Nuevas o falladas: Tarjeta con Mnemotecnia Visual
+    if (level === 2) {
+      const pair = pickNextRotatingItem(
+        SEED_MINIMAL_PAIRS,
+        cardPhase,
+        usedItemIds,
+        recentItemIds,
+        sessionSeed + i
+      );
+      if (pair) {
+        usedItemIds.add(pair.id);
+        sessionQueue.push({
+          id: `sess_ex_${exerciseIndex}_${pair.id}`,
+          type: 'minimal_pair',
+          cardId: card.id,
+          method: 'minimal_pair',
+          phase: cardPhase,
+          data: { kind: 'minimal_pair', item: pair },
+        });
+        continue;
+      }
+    } else if (level >= 3) {
+      const preferSyllable = (sessionSeed + i) % 2 === 0;
+      if (preferSyllable) {
+        const builder = pickNextRotatingItem(
+          SEED_SYLLABLE_BUILDERS,
+          cardPhase,
+          usedItemIds,
+          recentItemIds,
+          sessionSeed + i
+        );
+        if (builder) {
+          usedItemIds.add(builder.id);
+          sessionQueue.push({
+            id: `sess_ex_${exerciseIndex}_${builder.id}`,
+            type: 'syllable_builder',
+            cardId: card.id,
+            method: 'syllable_builder',
+            phase: cardPhase,
+            data: { kind: 'syllable_builder', item: builder },
+          });
+          continue;
+        }
+      } else {
+        const cloze = pickNextRotatingItem(
+          SEED_CLOZE_ITEMS,
+          cardPhase,
+          usedItemIds,
+          recentItemIds,
+          sessionSeed + i
+        );
+        if (cloze) {
+          usedItemIds.add(cloze.id);
+          sessionQueue.push({
+            id: `sess_ex_${exerciseIndex}_${cloze.id}`,
+            type: 'cloze_niqqud',
+            cardId: card.id,
+            method: 'cloze_niqqud',
+            phase: cardPhase,
+            data: { kind: 'cloze_niqqud', item: cloze },
+          });
+          continue;
+        }
+      }
+    }
+
+    // Nivel 1 o respaldo cuando no quedan ítems interactivos sin usar
+    sessionQueue.push({
+      id: `sess_ex_${exerciseIndex}_${card.id}`,
+      type: 'flashcard',
+      cardId: card.id,
+      method: 'srs_flashcard',
+      phase: cardPhase,
+      data: { kind: 'flashcard', card },
+    });
+  }
+
+  // 2. Cuatro ranuras interactivas con rotación persistente por fase y sesión
+  if (sessionQueue.length < 10) {
+    exerciseIndex++;
+    const tokens = pickMatchPairTokensForPhase(SEED_MATCH_PAIRS, activePhase, sessionSeed);
+    sessionQueue.push({
+      id: `sess_ex_${exerciseIndex}_match_p${activePhase}_s${sessionSeed}`,
+      type: 'match_pairs',
+      method: 'match_pairs',
+      phase: activePhase,
+      data: { kind: 'match_pairs', items: tokens },
+    });
+  }
+
+  if (sessionQueue.length < 10) {
+    const cloze = pickNextRotatingItem(
+      SEED_CLOZE_ITEMS,
+      activePhase,
+      usedItemIds,
+      recentItemIds,
+      sessionSeed
+    );
+    if (cloze) {
+      usedItemIds.add(cloze.id);
+      exerciseIndex++;
       sessionQueue.push({
-        id: `sess_ex_${exerciseIndex}`,
+        id: `sess_ex_${exerciseIndex}_${cloze.id}`,
+        type: 'cloze_niqqud',
+        method: 'cloze_niqqud',
+        phase: cloze.phase || activePhase,
+        data: { kind: 'cloze_niqqud', item: cloze },
+      });
+    }
+  }
+
+  if (sessionQueue.length < 10) {
+    const builder = pickNextRotatingItem(
+      SEED_SYLLABLE_BUILDERS,
+      activePhase,
+      usedItemIds,
+      recentItemIds,
+      sessionSeed
+    );
+    if (builder) {
+      usedItemIds.add(builder.id);
+      exerciseIndex++;
+      sessionQueue.push({
+        id: `sess_ex_${exerciseIndex}_${builder.id}`,
+        type: 'syllable_builder',
+        method: 'syllable_builder',
+        phase: builder.phase || activePhase,
+        data: { kind: 'syllable_builder', item: builder },
+      });
+    }
+  }
+
+  if (sessionQueue.length < 10) {
+    const phrase = pickNextRotatingItem(
+      SEED_SIDDUR_PHRASES,
+      activePhase,
+      usedItemIds,
+      recentItemIds,
+      sessionSeed
+    );
+    if (phrase) {
+      usedItemIds.add(phrase.id);
+      exerciseIndex++;
+      sessionQueue.push({
+        id: `sess_ex_${exerciseIndex}_${phrase.id}`,
+        type: 'siddur_phrase',
+        method: 'siddur_phrase',
+        phase: phrase.phase || activePhase,
+        data: { kind: 'siddur_phrase', item: phrase },
+      });
+    }
+  }
+
+  // 3. Rellenar si faltan ranuras hasta llegar a 10 usando tarjetas no usadas ordenadas por antigüedad
+  if (sessionQueue.length < 10) {
+    const remainingCards = rotateBySeed(
+      cards.filter((c) => !usedCardIds.has(c.id))
+    ).sort(
+      (a, b) =>
+        getLastReviewedTimestamp(progressMap.get(a.id)) -
+        getLastReviewedTimestamp(progressMap.get(b.id))
+    );
+
+    for (const card of remainingCards) {
+      if (sessionQueue.length >= 10) break;
+      usedCardIds.add(card.id);
+      exerciseIndex++;
+      sessionQueue.push({
+        id: `sess_ex_${exerciseIndex}_${card.id}`,
         type: 'flashcard',
         cardId: card.id,
         method: 'srs_flashcard',
         phase: card.phase || activePhase,
         data: { kind: 'flashcard', card },
       });
-    } else if (level === 2) {
-      // Nivel 2: Par Mínimo de discriminación o Cloze
-      const pair = SEED_MINIMAL_PAIRS[exerciseIndex % SEED_MINIMAL_PAIRS.length];
-      sessionQueue.push({
-        id: `sess_ex_${exerciseIndex}`,
-        type: 'minimal_pair',
-        cardId: card.id,
-        method: 'minimal_pair',
-        phase: card.phase || activePhase,
-        data: { kind: 'minimal_pair', item: pair },
-      });
-    } else {
-      // Nivel 3+: Ensamblador de sílabas bíblicas
-      const builder = SEED_SYLLABLE_BUILDERS[exerciseIndex % SEED_SYLLABLE_BUILDERS.length];
-      sessionQueue.push({
-        id: `sess_ex_${exerciseIndex}`,
-        type: 'syllable_builder',
-        cardId: card.id,
-        method: 'syllable_builder',
-        phase: card.phase || activePhase,
-        data: { kind: 'syllable_builder', item: builder },
-      });
     }
-  }
-
-  // 2. Intercalar mecánicas rápidas tipo Duolingo (Ensamblador, Emparejamiento, Cloze)
-  const remainingSlots = Math.max(0, 10 - sessionQueue.length);
-
-  // Agregar siempre un Emparejamiento Rápido de Fichas (Match Pairs)
-  if (sessionQueue.length < 10) {
-    exerciseIndex++;
-    sessionQueue.push({
-      id: `sess_ex_${exerciseIndex}`,
-      type: 'match_pairs',
-      method: 'match_pairs',
-      phase: activePhase,
-      data: { kind: 'match_pairs', items: SEED_MATCH_PAIRS },
-    });
-  }
-
-  // Agregar Cloze de completar Niqqud
-  if (sessionQueue.length < 10) {
-    exerciseIndex++;
-    const cloze = SEED_CLOZE_ITEMS[exerciseIndex % SEED_CLOZE_ITEMS.length];
-    sessionQueue.push({
-      id: `sess_ex_${exerciseIndex}`,
-      type: 'cloze_niqqud',
-      method: 'cloze_niqqud',
-      phase: activePhase,
-      data: { kind: 'cloze_niqqud', item: cloze },
-    });
-  }
-
-  // Agregar Ensamblador de sílabas del Siddur
-  if (sessionQueue.length < 10) {
-    exerciseIndex++;
-    const builder = SEED_SYLLABLE_BUILDERS[(exerciseIndex + 1) % SEED_SYLLABLE_BUILDERS.length];
-    sessionQueue.push({
-      id: `sess_ex_${exerciseIndex}`,
-      type: 'syllable_builder',
-      method: 'syllable_builder',
-      phase: activePhase,
-      data: { kind: 'syllable_builder', item: builder },
-    });
-  }
-
-  // Culminar con una frase bíblica real del Siddur o Jumash
-  if (sessionQueue.length < 10) {
-    exerciseIndex++;
-    const phrase = SEED_SIDDUR_PHRASES[0];
-    sessionQueue.push({
-      id: `sess_ex_${exerciseIndex}`,
-      type: 'siddur_phrase',
-      method: 'siddur_phrase',
-      phase: activePhase,
-      data: { kind: 'siddur_phrase', item: phrase },
-    });
-  }
-
-  // Rellenar con tarjetas flashcards si aún falta para completar 10
-  while (sessionQueue.length < 10) {
-    exerciseIndex++;
-    const card = cards[exerciseIndex % cards.length];
-    sessionQueue.push({
-      id: `sess_ex_${exerciseIndex}`,
-      type: 'flashcard',
-      cardId: card.id,
-      method: 'srs_flashcard',
-      phase: card.phase || activePhase,
-      data: { kind: 'flashcard', card },
-    });
   }
 
   return sessionQueue.slice(0, 10);
@@ -368,7 +709,8 @@ export function generateFreePracticeSession(
 export function calculateDailySessionSummary(
   logs: ReviewLog[],
   streak: StreakData,
-  totalReviewed: number
+  totalReviewed: number,
+  phaseAdvanceText = 'Avanzaste en tu meta de lectura del Siddur y Jumash.'
 ): DailySessionSummary {
   const sessionLogs = logs.slice(0, totalReviewed);
   const correctCount = sessionLogs.filter(
@@ -424,7 +766,7 @@ export function calculateDailySessionSummary(
     bestMethodToday: bestMethodLabel,
     bestMethodDescription: `Alcanzaste tu mayor precisión en ${bestMethodLabel}.`,
     verdictText,
-    phaseAdvanceText: 'Avanzaste en tu meta de lectura del Siddur y Jumash.',
+    phaseAdvanceText,
   };
 }
 

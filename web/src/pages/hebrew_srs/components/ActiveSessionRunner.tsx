@@ -106,6 +106,7 @@ export const ActiveSessionRunner: React.FC<ActiveSessionRunnerProps> = ({
         {currentExercise.type === 'flashcard' &&
           currentExercise.data.kind === 'flashcard' && (
             <MnemonicCardExercise
+              key={currentExercise.id}
               card={currentExercise.data.card}
               currentLevel={currentLevel}
               totalInSession={exercises.length}
@@ -123,6 +124,7 @@ export const ActiveSessionRunner: React.FC<ActiveSessionRunnerProps> = ({
         {currentExercise.type === 'syllable_builder' &&
           currentExercise.data.kind === 'syllable_builder' && (
             <SyllableBuilderExercise
+              key={currentExercise.id}
               item={currentExercise.data.item}
               onComplete={(isCorrect, reactionTimeMs) => {
                 handleNextStep(
@@ -137,6 +139,7 @@ export const ActiveSessionRunner: React.FC<ActiveSessionRunnerProps> = ({
         {currentExercise.type === 'match_pairs' &&
           currentExercise.data.kind === 'match_pairs' && (
             <MatchPairsExercise
+              key={currentExercise.id}
               items={currentExercise.data.items}
               onComplete={(isCorrect, reactionTimeMs) => {
                 handleNextStep('good', reactionTimeMs, isCorrect);
@@ -147,6 +150,7 @@ export const ActiveSessionRunner: React.FC<ActiveSessionRunnerProps> = ({
         {currentExercise.type === 'minimal_pair' &&
           currentExercise.data.kind === 'minimal_pair' && (
             <MinimalPairExercise
+              key={currentExercise.id}
               item={currentExercise.data.item}
               onComplete={(isCorrect, reactionTimeMs) => {
                 handleNextStep(
@@ -161,6 +165,7 @@ export const ActiveSessionRunner: React.FC<ActiveSessionRunnerProps> = ({
         {currentExercise.type === 'cloze_niqqud' &&
           currentExercise.data.kind === 'cloze_niqqud' && (
             <ClozeNiqqudExercise
+              key={currentExercise.id}
               item={currentExercise.data.item}
               onComplete={(isCorrect, reactionTimeMs) => {
                 handleNextStep(
@@ -175,6 +180,7 @@ export const ActiveSessionRunner: React.FC<ActiveSessionRunnerProps> = ({
         {currentExercise.type === 'siddur_phrase' &&
           currentExercise.data.kind === 'siddur_phrase' && (
             <SiddurPhraseExercise
+              key={currentExercise.id}
               item={currentExercise.data.item}
               onComplete={(isCorrect, reactionTimeMs) => {
                 handleNextStep('easy', reactionTimeMs, isCorrect);

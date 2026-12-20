@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   StudyBlock,
   HebrewCard,
@@ -12,6 +12,7 @@ import {
   DynamicSessionExercise,
   DailySessionSummary,
   CurriculumPhaseNumber,
+  RotationState,
 } from '../types/hebrewSrs.types';
 import { HebrewSrsService } from '../services/hebrewSrsService';
 import {
@@ -20,9 +21,22 @@ import {
   updateStreakOnSessionComplete,
   calculateDailySessionSummary,
   calculateMethodMetrics,
+  evaluatePhaseAdvancement,
   getTodayISODate,
 } from '../services/srsAlgorithm';
 import { HebrewSrsTab } from '../components/HebrewSrsHeader';
+
+const MAX_RECENT_ROTATION_IDS = 24;
+
+function extractExerciseRotationIds(exercises: DynamicSessionExercise[]): string[] {
+  const ids: string[] = [];
+  for (const ex of exercises) {
+    if (ex.data.kind === 'minimal_pair' || ex.data.kind === 'cloze_niqqud' || ex.data.kind === 'syllable_builder' || ex.data.kind === 'siddur_phrase') {
+      ids.push(ex.data.item.id);
+    }
+  }
+  return ids;
+}
 
 export function useHebrewSrsData(userId: string) {
   const [loading, setLoading] = useState(true);
@@ -37,6 +51,18 @@ export function useHebrewSrsData(userId: string) {
     completed_today: false,
   });
   const [activePhase, setActivePhaseState] = useState<CurriculumPhaseNumber>(1);
+  const [rotationState, setRotationState] = useState<RotationState>({
+    completedSessionsCount: 0,
+    recentItemIds: [],
+  });
+
+  // Refs síncronas para evitar stale closures en ráfagas rápidas y al completar el paso 10
+  const progressRef = useRef<UserCardProgress[]>([]);
+  const sessionLogsRef = useRef<ReviewLog[]>([]);
+  const rotationRef = useRef<RotationState>({
+    completedSessionsCount: 0,
+    recentItemIds: [],
+  });
 
   // Navegación principal
   const [activeTab, setActiveTab] = useState<HebrewSrsTab>('dashboard');
@@ -45,7 +71,6 @@ export function useHebrewSrsData(userId: string) {
   const [activeSessionQueue, setActiveSessionQueue] = useState<DynamicSessionExercise[]>([]);
   const [sessionTitle, setSessionTitle] = useState('Sesión Diaria');
   const [isFreePracticeSession, setIsFreePracticeSession] = useState(false);
-  const [sessionCompletedLogs, setSessionCompletedLogs] = useState<ReviewLog[]>([]);
 
   // Modal de resumen diario
   const [showCompletionModal, setShowCompletionModal] = useState(false);
@@ -62,6 +87,7 @@ export function useHebrewSrsData(userId: string) {
         fetchedLogs,
         fetchedStreak,
         fetchedPhase,
+        fetchedRotation,
       ] = await Promise.all([
         HebrewSrsService.getStudyBlocks(),
         HebrewSrsService.getCards(),
@@ -69,14 +95,18 @@ export function useHebrewSrsData(userId: string) {
         HebrewSrsService.getReviewLogs(userId),
         HebrewSrsService.getStreak(userId),
         HebrewSrsService.getActivePhase(userId),
+        HebrewSrsService.getRotationState(userId),
       ]);
 
       setBlocks(fetchedBlocks);
       setCards(fetchedCards);
+      progressRef.current = fetchedProgress;
       setProgress(fetchedProgress);
       setLogs(fetchedLogs);
       setStreak(fetchedStreak);
       setActivePhaseState(fetchedPhase);
+      rotationRef.current = fetchedRotation;
+      setRotationState(fetchedRotation);
     } catch (err) {
       console.error('[useHebrewSrsData] Error cargando datos:', err);
     } finally {
@@ -99,13 +129,16 @@ export function useHebrewSrsData(userId: string) {
 
   // Iniciar Sesión Diaria (Botón 1)
   const handleStartDailySession = useCallback(() => {
-    const queue = generateDailySession(cards, progress, activePhase);
+    const queue = generateDailySession(cards, progressRef.current, activePhase, {
+      recentItemIds: rotationRef.current.recentItemIds,
+      sessionSeed: rotationRef.current.completedSessionsCount,
+    });
     setActiveSessionQueue(queue);
     setSessionTitle('Mi Sesión Diaria');
     setIsFreePracticeSession(false);
-    setSessionCompletedLogs([]);
+    sessionLogsRef.current = [];
     setActiveTab('session');
-  }, [cards, progress, activePhase]);
+  }, [cards, activePhase]);
 
   // Iniciar Práctica Libre (Botón 2)
   const handleStartFreePractice = useCallback(
@@ -121,7 +154,7 @@ export function useHebrewSrsData(userId: string) {
       };
       setSessionTitle(titleMap[mode]);
       setIsFreePracticeSession(true);
-      setSessionCompletedLogs([]);
+      sessionLogsRef.current = [];
       setActiveTab('session');
     },
     [cards]
@@ -138,27 +171,28 @@ export function useHebrewSrsData(userId: string) {
       let createdLog: ReviewLog;
 
       if (exercise.cardId && !isFreePracticeSession) {
-        // Tarjeta vinculada al motor SRS
+        // Tarjeta vinculada al motor SRS (usa progressRef para evitar stale closure)
         const result = await HebrewSrsService.recordReview(
           userId,
           exercise.cardId,
           exercise.method,
           reactionTimeMs,
           rating,
-          progress,
+          progressRef.current,
           { isCorrect }
         );
         createdLog = result.log;
 
-        // Actualizar progreso en memoria
-        setProgress((prev) => {
-          const filtered = prev.filter((p) => p.card_id !== exercise.cardId);
-          return [...filtered, result.updatedProgress];
-        });
+        const nextProgress = [
+          ...progressRef.current.filter((p) => p.card_id !== exercise.cardId),
+          result.updatedProgress,
+        ];
+        progressRef.current = nextProgress;
+        setProgress(nextProgress);
       } else {
         // Ejercicio sin tarjeta fija o de práctica libre
         createdLog = {
-          id: `log_free_${Date.now()}`,
+          id: `log_free_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
           user_id: userId,
           card_id: exercise.cardId || 'generic',
           method_used: exercise.method,
@@ -171,25 +205,46 @@ export function useHebrewSrsData(userId: string) {
         };
       }
 
+      sessionLogsRef.current = [createdLog, ...sessionLogsRef.current];
       setLogs((prev) => [createdLog, ...prev]);
-      setSessionCompletedLogs((prev) => [createdLog, ...prev]);
     },
-    [userId, progress, isFreePracticeSession]
+    [userId, isFreePracticeSession]
   );
 
   // Fin de sesión (Completó los 10 pasos)
   const handleSessionFinished = useCallback(async () => {
     if (!isFreePracticeSession) {
-      // 1. Actualizar Racha
+      // 1. Actualizar rotación para que la próxima sesión muestre ejercicios distintos
+      const sessionItemIds = extractExerciseRotationIds(activeSessionQueue);
+      const dedupedRecent = rotationRef.current.recentItemIds.filter(
+        (id) => !sessionItemIds.includes(id)
+      );
+      const nextRotation: RotationState = {
+        completedSessionsCount: rotationRef.current.completedSessionsCount + 1,
+        recentItemIds: [...dedupedRecent, ...sessionItemIds].slice(-MAX_RECENT_ROTATION_IDS),
+      };
+      rotationRef.current = nextRotation;
+      setRotationState(nextRotation);
+      await HebrewSrsService.saveRotationState(userId, nextRotation);
+
+      // 2. Actualizar Racha
       const updatedStreak = updateStreakOnSessionComplete(streak);
       setStreak(updatedStreak);
       await HebrewSrsService.saveStreak(userId, updatedStreak);
 
-      // 2. Calcular diagnóstico del día
+      // 3. Evaluar avance automático de fase (1 -> 2 -> 3 -> 4 -> 5)
+      const advancement = evaluatePhaseAdvancement(cards, progressRef.current, activePhase);
+      if (advancement.advanced) {
+        setActivePhaseState(advancement.nextPhase);
+        await HebrewSrsService.saveActivePhase(userId, advancement.nextPhase);
+      }
+
+      // 4. Calcular diagnóstico del día usando la ref síncrona (incluye el paso 10)
       const summary = calculateDailySessionSummary(
-        sessionCompletedLogs,
+        sessionLogsRef.current,
         updatedStreak,
-        activeSessionQueue.length
+        activeSessionQueue.length,
+        advancement.reason
       );
       setDailySummary(summary);
       setShowCompletionModal(true);
@@ -197,7 +252,7 @@ export function useHebrewSrsData(userId: string) {
       // Práctica libre finalizada -> vuelve al dashboard
       setActiveTab('dashboard');
     }
-  }, [isFreePracticeSession, streak, sessionCompletedLogs, activeSessionQueue.length, userId]);
+  }, [isFreePracticeSession, streak, activeSessionQueue, userId, cards, activePhase]);
 
   // Cerrar modal de resumen
   const handleCloseCompletionModal = useCallback(
@@ -256,6 +311,7 @@ export function useHebrewSrsData(userId: string) {
     logs,
     streak,
     activePhase,
+    rotationState,
     setActivePhase: handleSetActivePhase,
     activeTab,
     setActiveTab,
